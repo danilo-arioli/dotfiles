@@ -156,6 +156,68 @@ function y() {
   rm -f -- "$tmp"
 }
 
+# mac-cache-purge: clean package-manager caches, plus app caches in
+# ~/Library/Caches with no file modified in the last N days (default 30).
+# Always lists what it will do and asks for confirmation.
+#   mac-cache-purge [-n|--dry-run] [days]
+if [[ "$OSTYPE" == darwin* ]]; then
+  function mac-cache-purge() {
+    emulate -L zsh
+    local dry=0 days=30 arg dir recent reply
+    for arg in "$@"; do
+      case "$arg" in
+        -n|--dry-run) dry=1 ;;
+        <1->) days="$arg" ;;
+        *) print -u2 "usage: mac-cache-purge [-n|--dry-run] [days]"; return 1 ;;
+      esac
+    done
+
+    local -a tasks stale
+    (( $+commands[npm] ))      && tasks+=("npm cache clean --force")
+    (( $+commands[pnpm] ))     && tasks+=("pnpm store prune")
+    (( $+commands[yarn] ))     && tasks+=("yarn cache clean")
+    (( $+commands[uv] ))       && tasks+=("uv cache prune")
+    (( $+commands[pip3] ))     && tasks+=("pip3 cache purge")
+    (( $+commands[composer] )) && tasks+=("composer clear-cache")
+    (( $+commands[brew] ))     && tasks+=("brew cleanup -s --prune=all")
+    [[ -d "$HOME/.bun/install/cache" ]] && stale+=("$HOME/.bun/install/cache")
+
+    print "Looking for caches untouched for $days+ days..."
+    for dir in "$HOME"/Library/Caches/*(N/); do
+      case "${dir:t}" in
+        # Apple's own, those handled above, and browsers that are old but in use
+        com.apple.*|Homebrew|pip|composer|ms-playwright*|Cypress) continue ;;
+        # Not just cache: holds crash-recovery data for unsaved documents
+        "Adobe InDesign") continue ;;
+      esac
+      # An unreadable directory makes find fail: skip it, don't call it stale
+      recent="$(command find "$dir" -type f -mtime "-$days" -print -quit 2>/dev/null)" || continue
+      [[ -z "$recent" ]] && stale+=("$dir")
+    done
+
+    print "\nCommands to run:"
+    (( $#tasks )) && print -rl -- "  "$^tasks
+    print "\nDirectories to delete:"
+    (( $#stale )) && command du -sh -- "${stale[@]}" 2>/dev/null | command sort -rh
+
+    (( dry )) && { print "\nDry run: nothing deleted."; return 0 }
+
+    print -n "\nType 'purge' to continue: "
+    read -r reply
+    [[ "$reply" == purge ]] || { print "Aborted."; return 1 }
+
+    local before after
+    before=$(command df -k "$HOME" | command awk 'NR==2 {print $4}')
+    for arg in "${tasks[@]}"; do
+      print -P "\n%B==> $arg%b"
+      command ${(z)arg} || print -u2 "failed: $arg (continuing)"
+    done
+    (( $#stale )) && command rm -rf -- "${stale[@]}"
+    after=$(command df -k "$HOME" | command awk 'NR==2 {print $4}')
+    print "\nDone. Freed about $(( (after - before) / 1024 )) MB."
+  }
+fi
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Machine-local overrides — NOT tracked in git.
 # Put anything host-specific here (work proxies, app aliases, secrets).
